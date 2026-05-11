@@ -1,0 +1,267 @@
+{
+  "name": "Curri ICP Engine — parallel workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 24
+            }
+          ]
+        }
+      },
+      "id": "1",
+      "name": "Daily trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "fileSelector": "/data/seed_accounts.csv",
+        "options": {}
+      },
+      "id": "2",
+      "name": "Read seed CSV",
+      "type": "n8n-nodes-base.spreadsheetFile",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "batchSize": 5,
+        "options": {}
+      },
+      "id": "3",
+      "name": "Loop over accounts (5 at a time)",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://{{$json[\"domain\"]}}",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": true,
+              "maxRedirects": 5
+            }
+          }
+        }
+      },
+      "id": "4",
+      "name": "Scrape homepage",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [900, 200]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://news.google.com/rss/search?q=%22{{$json[\"company_name\"]}}%22&hl=en-US&gl=US&ceid=US:en",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "5",
+      "name": "Fetch Google News RSS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [900, 320]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://{{$json[\"domain\"]}}/careers",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": true
+            }
+          }
+        }
+      },
+      "id": "6",
+      "name": "Scrape careers page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [900, 440]
+    },
+    {
+      "parameters": {
+        "mode": "combineByPosition",
+        "options": {}
+      },
+      "id": "7",
+      "name": "Merge signals",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [1140, 320]
+    },
+    {
+      "parameters": {
+        "url": "https://api.anthropic.com/v1/messages",
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{$credentials.anthropicApi.apiKey}}" },
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-sonnet-4-6\",\n  \"max_tokens\": 1024,\n  \"system\": \"You are a GTM analyst for Curri. Score the account 0-100 against Curri's ICP (multi-location construction/industrial/MRO/HVAC/plumbing supply distributors who would benefit from on-demand same-day fleet delivery). Return JSON: {icp_score, score_reasoning, brief, cold_email_draft, next_best_action}.\",\n  \"messages\": [{\n    \"role\": \"user\",\n    \"content\": \"Domain: {{$json[\\\"domain\\\"]}}\\nCompany: {{$json[\\\"company_name\\\"]}}\\nHomepage signals: {{$('Scrape homepage').item.json.body | substring(0, 2000)}}\\nNews: {{$('Fetch Google News RSS').item.json.body | substring(0, 1500)}}\\nCareers: {{$('Scrape careers page').item.json.body | substring(0, 1500)}}\"\n  }]\n}",
+        "options": {}
+      },
+      "id": "8",
+      "name": "Claude — score + draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1360, 320],
+      "credentials": {
+        "anthropicApi": {
+          "id": "claude_creds_placeholder",
+          "name": "Anthropic API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.content[0].text;\nconst clean = raw.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();\nconst parsed = JSON.parse(clean);\nreturn [{ json: { ...$('Loop over accounts (5 at a time)').item.json, ...parsed } }];"
+      },
+      "id": "9",
+      "name": "Parse Claude JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1580, 320]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            {
+              "leftValue": "={{$json[\"icp_score\"]}}",
+              "rightValue": 80,
+              "operator": { "type": "number", "operation": "gte" }
+            }
+          ]
+        }
+      },
+      "id": "10",
+      "name": "Score >= 80?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1800, 320]
+    },
+    {
+      "parameters": {
+        "channel": "#sales-alerts",
+        "text": "=:rocket: New high-fit account detected: *{{$json[\"company_name\"]}}* (score {{$json[\"icp_score\"]}})\\n\\n>{{$json[\"score_reasoning\"]}}\\n\\nNext action: {{$json[\"next_best_action\"]}}",
+        "otherOptions": {}
+      },
+      "id": "11",
+      "name": "Slack: alert sales",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2040, 220]
+    },
+    {
+      "parameters": {
+        "resource": "company",
+        "operation": "upsert",
+        "domainKey": "domain",
+        "domain": "={{$json[\"domain\"]}}",
+        "additionalFields": {
+          "name": "={{$json[\"company_name\"]}}",
+          "customProperties": {
+            "curri_icp_score": "={{$json[\"icp_score\"]}}",
+            "curri_score_reasoning": "={{$json[\"score_reasoning\"]}}",
+            "curri_brief": "={{$json[\"brief\"]}}",
+            "curri_next_best_action": "={{$json[\"next_best_action\"]}}",
+            "curri_enriched_at": "={{$now}}"
+          }
+        }
+      },
+      "id": "12",
+      "name": "HubSpot: upsert company",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.1,
+      "position": [2040, 420],
+      "credentials": {
+        "hubspotApi": {
+          "id": "hubspot_creds_placeholder",
+          "name": "HubSpot API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": "REPLACE_WITH_GOOGLE_SHEET_ID",
+        "sheetName": "scored_accounts",
+        "columnsToMatchOn": ["domain"],
+        "valueInputMode": "USER_ENTERED",
+        "fieldsUi": {
+          "values": [
+            { "column": "domain",            "fieldValue": "={{$json[\"domain\"]}}" },
+            { "column": "company_name",      "fieldValue": "={{$json[\"company_name\"]}}" },
+            { "column": "icp_score",         "fieldValue": "={{$json[\"icp_score\"]}}" },
+            { "column": "score_reasoning",   "fieldValue": "={{$json[\"score_reasoning\"]}}" },
+            { "column": "brief",             "fieldValue": "={{$json[\"brief\"]}}" },
+            { "column": "cold_email_draft",  "fieldValue": "={{$json[\"cold_email_draft\"]}}" },
+            { "column": "next_best_action",  "fieldValue": "={{$json[\"next_best_action\"]}}" },
+            { "column": "enriched_at",       "fieldValue": "={{$now}}" }
+          ]
+        }
+      },
+      "id": "13",
+      "name": "Google Sheets: append/update",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2280, 320]
+    }
+  ],
+  "connections": {
+    "Daily trigger": { "main": [[{ "node": "Read seed CSV", "type": "main", "index": 0 }]] },
+    "Read seed CSV": { "main": [[{ "node": "Loop over accounts (5 at a time)", "type": "main", "index": 0 }]] },
+    "Loop over accounts (5 at a time)": {
+      "main": [
+        [
+          { "node": "Scrape homepage", "type": "main", "index": 0 },
+          { "node": "Fetch Google News RSS", "type": "main", "index": 0 },
+          { "node": "Scrape careers page", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Scrape homepage":         { "main": [[{ "node": "Merge signals", "type": "main", "index": 0 }]] },
+    "Fetch Google News RSS":   { "main": [[{ "node": "Merge signals", "type": "main", "index": 1 }]] },
+    "Scrape careers page":     { "main": [[{ "node": "Merge signals", "type": "main", "index": 2 }]] },
+    "Merge signals":           { "main": [[{ "node": "Claude — score + draft", "type": "main", "index": 0 }]] },
+    "Claude — score + draft":  { "main": [[{ "node": "Parse Claude JSON", "type": "main", "index": 0 }]] },
+    "Parse Claude JSON":       { "main": [[{ "node": "Score >= 80?", "type": "main", "index": 0 }]] },
+    "Score >= 80?": {
+      "main": [
+        [{ "node": "Slack: alert sales", "type": "main", "index": 0 }, { "node": "HubSpot: upsert company", "type": "main", "index": 0 }],
+        [{ "node": "HubSpot: upsert company", "type": "main", "index": 0 }]
+      ]
+    },
+    "Slack: alert sales":          { "main": [[{ "node": "Google Sheets: append/update", "type": "main", "index": 0 }]] },
+    "HubSpot: upsert company":     { "main": [[{ "node": "Google Sheets: append/update", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "versionId": "1",
+  "meta": {
+    "description": "Parallel n8n workflow that mirrors the Python pipeline. Schedules daily, scrapes signals per account, calls Claude for scoring, routes high-fit (score >= 80) to Slack + HubSpot, and writes everything to a Google Sheet for the field team. Drop-in replacement once Curri's stack is wired."
+  }
+}

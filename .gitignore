@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+data/accounts.db
+data/accounts.csv
+data/cache/
+.DS_Store
+node_modules/
+.next/
+.vercel/
